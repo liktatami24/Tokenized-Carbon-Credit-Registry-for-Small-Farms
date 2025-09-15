@@ -1,0 +1,199 @@
+(define-constant CONTRACT_OWNER tx-sender)
+(define-constant ERR_UNAUTHORIZED (err u100))
+(define-constant ERR_NOT_FOUND (err u101))
+(define-constant ERR_INVALID_AMOUNT (err u102))
+(define-constant ERR_ALREADY_CERTIFIED (err u103))
+(define-constant ERR_NOT_CERTIFIED (err u104))
+(define-constant ERR_INSUFFICIENT_CREDITS (err u105))
+(define-constant ERR_INVALID_FARM (err u106))
+
+(define-map farms
+  principal
+  {
+    name: (string-ascii 64),
+    location: (string-ascii 128),
+    size-hectares: uint,
+    certified: bool,
+    certification-date: uint,
+    total-credits-minted: uint
+  }
+)
+
+(define-map carbon-credits
+  uint
+  {
+    farm: principal,
+    amount: uint,
+    vintage: uint,
+    methodology: (string-ascii 64),
+    verified: bool,
+    owner: principal,
+    retired: bool
+  }
+)
+
+(define-map farm-practices
+  {farm: principal, practice-id: uint}
+  {
+    practice-type: (string-ascii 32),
+    implementation-date: uint,
+    co2-reduction: uint,
+    verification-status: bool
+  }
+)
+
+(define-data-var next-credit-id uint u1)
+(define-data-var next-practice-id uint u1)
+(define-data-var total-credits-issued uint u0)
+(define-data-var total-credits-retired uint u0)
+
+(define-public (register-farm (name (string-ascii 64)) (location (string-ascii 128)) (size-hectares uint))
+  (let ((caller tx-sender))
+    (asserts! (> size-hectares u0) ERR_INVALID_AMOUNT)
+    (map-set farms
+      caller
+      {
+        name: name,
+        location: location,
+        size-hectares: size-hectares,
+        certified: false,
+        certification-date: u0,
+        total-credits-minted: u0
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (certify-farm (farm principal))
+  (let ((farm-data (unwrap! (map-get? farms farm) ERR_NOT_FOUND)))
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (not (get certified farm-data)) ERR_ALREADY_CERTIFIED)
+    (map-set farms
+      farm
+      (merge farm-data {
+        certified: true,
+        certification-date: stacks-block-height
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-public (add-farm-practice (practice-type (string-ascii 32)) (co2-reduction uint))
+  (let (
+    (caller tx-sender)
+    (practice-id (var-get next-practice-id))
+    (farm-data (unwrap! (map-get? farms caller) ERR_INVALID_FARM))
+  )
+    (asserts! (get certified farm-data) ERR_NOT_CERTIFIED)
+    (asserts! (> co2-reduction u0) ERR_INVALID_AMOUNT)
+    
+    (map-set farm-practices
+      {farm: caller, practice-id: practice-id}
+      {
+        practice-type: practice-type,
+        implementation-date: stacks-block-height,
+        co2-reduction: co2-reduction,
+        verification-status: false
+      }
+    )
+    (var-set next-practice-id (+ practice-id u1))
+    (ok practice-id)
+  )
+)
+
+(define-public (verify-practice (farm principal) (practice-id uint))
+  (let ((practice-key {farm: farm, practice-id: practice-id}))
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (let ((practice-data (unwrap! (map-get? farm-practices practice-key) ERR_NOT_FOUND)))
+      (map-set farm-practices
+        practice-key
+        (merge practice-data {verification-status: true})
+      )
+      (ok true)
+    )
+  )
+)
+
+(define-public (mint-credits (amount uint) (methodology (string-ascii 64)))
+  (let (
+    (caller tx-sender)
+    (credit-id (var-get next-credit-id))
+    (farm-data (unwrap! (map-get? farms caller) ERR_INVALID_FARM))
+  )
+    (asserts! (get certified farm-data) ERR_NOT_CERTIFIED)
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    
+    (map-set carbon-credits
+      credit-id
+      {
+        farm: caller,
+        amount: amount,
+        vintage: stacks-block-height,
+        methodology: methodology,
+        verified: true,
+        owner: caller,
+        retired: false
+      }
+    )
+    
+    (map-set farms
+      caller
+      (merge farm-data {
+        total-credits-minted: (+ (get total-credits-minted farm-data) amount)
+      })
+    )
+    
+    (var-set next-credit-id (+ credit-id u1))
+    (var-set total-credits-issued (+ (var-get total-credits-issued) amount))
+    (ok credit-id)
+  )
+)
+
+(define-public (transfer-credits (credit-id uint) (recipient principal))
+  (let ((credit-data (unwrap! (map-get? carbon-credits credit-id) ERR_NOT_FOUND)))
+    (asserts! (is-eq (get owner credit-data) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (not (get retired credit-data)) ERR_INVALID_AMOUNT)
+    
+    (map-set carbon-credits
+      credit-id
+      (merge credit-data {owner: recipient})
+    )
+    (ok true)
+  )
+)
+
+(define-public (retire-credits (credit-id uint))
+  (let ((credit-data (unwrap! (map-get? carbon-credits credit-id) ERR_NOT_FOUND)))
+    (asserts! (is-eq (get owner credit-data) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (not (get retired credit-data)) ERR_INVALID_AMOUNT)
+    
+    (map-set carbon-credits
+      credit-id
+      (merge credit-data {retired: true})
+    )
+    (var-set total-credits-retired (+ (var-get total-credits-retired) (get amount credit-data)))
+    (ok true)
+  )
+)
+
+(define-read-only (get-farm (farm principal))
+  (map-get? farms farm)
+)
+
+(define-read-only (get-credit (credit-id uint))
+  (map-get? carbon-credits credit-id)
+)
+
+(define-read-only (get-farm-practice (farm principal) (practice-id uint))
+  (map-get? farm-practices {farm: farm, practice-id: practice-id})
+)
+
+(define-read-only (get-registry-stats)
+  {
+    total-credits-issued: (var-get total-credits-issued),
+    total-credits-retired: (var-get total-credits-retired),
+    next-credit-id: (var-get next-credit-id)
+  }
+)
