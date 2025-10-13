@@ -7,6 +7,10 @@
 (define-constant ERR_INSUFFICIENT_CREDITS (err u105))
 (define-constant ERR_INVALID_FARM (err u106))
 
+(define-constant ERR_EMPTY_BATCH (err u107))
+(define-constant ERR_BATCH_TOO_LARGE (err u108))
+(define-constant MAX_BATCH_SIZE u50)
+
 (define-map farms
   principal
   {
@@ -196,4 +200,63 @@
     total-credits-retired: (var-get total-credits-retired),
     next-credit-id: (var-get next-credit-id)
   }
+)
+
+
+(define-private (batch-transfer-single (credit-id uint) (recipient principal))
+  (let ((credit-data (unwrap! (map-get? carbon-credits credit-id) ERR_NOT_FOUND)))
+    (asserts! (is-eq (get owner credit-data) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (not (get retired credit-data)) ERR_INVALID_AMOUNT)
+    (map-set carbon-credits
+      credit-id
+      (merge credit-data {owner: recipient})
+    )
+    (ok credit-id)
+  )
+)
+
+(define-private (batch-retire-single (credit-id uint))
+  (let ((credit-data (unwrap! (map-get? carbon-credits credit-id) ERR_NOT_FOUND)))
+    (asserts! (is-eq (get owner credit-data) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (not (get retired credit-data)) ERR_INVALID_AMOUNT)
+    (map-set carbon-credits
+      credit-id
+      (merge credit-data {retired: true})
+    )
+    (var-set total-credits-retired (+ (var-get total-credits-retired) (get amount credit-data)))
+    (ok credit-id)
+  )
+)
+
+(define-public (batch-transfer-credits (credit-ids (list 50 uint)) (recipient principal))
+  (let ((batch-length (len credit-ids)))
+    (asserts! (> batch-length u0) ERR_EMPTY_BATCH)
+    (asserts! (<= batch-length MAX_BATCH_SIZE) ERR_BATCH_TOO_LARGE)
+    (ok (map batch-transfer-single credit-ids (list recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient recipient)))
+  )
+)
+
+(define-public (batch-retire-credits (credit-ids (list 50 uint)))
+  (let ((batch-length (len credit-ids)))
+    (asserts! (> batch-length u0) ERR_EMPTY_BATCH)
+    (asserts! (<= batch-length MAX_BATCH_SIZE) ERR_BATCH_TOO_LARGE)
+    (ok (map batch-retire-single credit-ids))
+  )
+)
+
+(define-read-only (get-batch-credits (credit-ids (list 50 uint)))
+  (map get-credit credit-ids)
+)
+
+(define-read-only (calculate-batch-value (credit-ids (list 50 uint)))
+  (let ((credits-data (map get-credit credit-ids)))
+    (fold calculate-total-amount credits-data u0)
+  )
+)
+
+(define-private (calculate-total-amount (credit-opt (optional {farm: principal, amount: uint, vintage: uint, methodology: (string-ascii 64), verified: bool, owner: principal, retired: bool})) (accumulator uint))
+  (match credit-opt
+    credit-data (+ accumulator (get amount credit-data))
+    accumulator
+  )
 )
