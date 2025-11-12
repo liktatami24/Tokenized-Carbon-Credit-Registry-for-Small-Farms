@@ -11,6 +11,11 @@
 (define-constant ERR_BATCH_TOO_LARGE (err u108))
 (define-constant MAX_BATCH_SIZE u50)
 
+(define-constant ERR_LISTING_NOT_FOUND (err u109))
+(define-constant ERR_INVALID_PRICE (err u110))
+(define-constant ERR_ALREADY_LISTED (err u111))
+(define-constant ERR_NOT_SELLER (err u112))
+
 (define-map farms
   principal
   {
@@ -258,5 +263,87 @@
   (match credit-opt
     credit-data (+ accumulator (get amount credit-data))
     accumulator
+  )
+)
+
+(define-map marketplace-listings
+  uint
+  {
+    credit-id: uint,
+    seller: principal,
+    price: uint,
+    listed-at: uint
+  }
+)
+
+(define-map credit-to-listing
+  uint
+  uint
+)
+
+(define-data-var next-listing-id uint u1)
+
+(define-public (list-credit (credit-id uint) (price uint))
+  (let (
+    (credit-data (unwrap! (map-get? carbon-credits credit-id) ERR_NOT_FOUND))
+    (listing-id (var-get next-listing-id))
+  )
+    (asserts! (is-eq (get owner credit-data) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (not (get retired credit-data)) ERR_INVALID_AMOUNT)
+    (asserts! (> price u0) ERR_INVALID_PRICE)
+    (asserts! (is-none (map-get? credit-to-listing credit-id)) ERR_ALREADY_LISTED)
+    
+    (map-set marketplace-listings
+      listing-id
+      {
+        credit-id: credit-id,
+        seller: tx-sender,
+        price: price,
+        listed-at: stacks-block-height
+      }
+    )
+    (map-set credit-to-listing credit-id listing-id)
+    (var-set next-listing-id (+ listing-id u1))
+    (ok listing-id)
+  )
+)
+
+(define-public (purchase-credit (listing-id uint))
+  (let (
+    (listing-data (unwrap! (map-get? marketplace-listings listing-id) ERR_LISTING_NOT_FOUND))
+    (credit-id (get credit-id listing-data))
+    (credit-data (unwrap! (map-get? carbon-credits credit-id) ERR_NOT_FOUND))
+  )
+    (try! (stx-transfer? (get price listing-data) tx-sender (get seller listing-data)))
+    
+    (map-set carbon-credits
+      credit-id
+      (merge credit-data {owner: tx-sender})
+    )
+    
+    (map-delete marketplace-listings listing-id)
+    (map-delete credit-to-listing credit-id)
+    (ok credit-id)
+  )
+)
+
+(define-public (cancel-listing (listing-id uint))
+  (let ((listing-data (unwrap! (map-get? marketplace-listings listing-id) ERR_LISTING_NOT_FOUND)))
+    (asserts! (is-eq (get seller listing-data) tx-sender) ERR_NOT_SELLER)
+    
+    (map-delete marketplace-listings listing-id)
+    (map-delete credit-to-listing (get credit-id listing-data))
+    (ok true)
+  )
+)
+
+(define-read-only (get-listing (listing-id uint))
+  (map-get? marketplace-listings listing-id)
+)
+
+(define-read-only (get-credit-listing (credit-id uint))
+  (match (map-get? credit-to-listing credit-id)
+    listing-id (map-get? marketplace-listings listing-id)
+    none
   )
 )
